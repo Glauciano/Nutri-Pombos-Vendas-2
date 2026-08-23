@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { diasParaProva, loadCalendario, type ProvaCalendario } from "../data/calendario";
 import { T } from "../theme";
@@ -14,6 +14,7 @@ type RotinaItem={id:string;hora:string;emoji:string;titulo:string;desc:string};
 const KEY_FEITOS="nutripombos-alertas-feitos-v1";
 const KEY_ROTINA="nutripombos-alertas-rotina-v1";
 const KEY_SEMANA="nutripombos-alertas-semana-v1";
+const KEY_SOM="nutripombos-alertas-som-v1";
 
 const ROTINA_PADRAO:RotinaItem[]=[
   {id:"r0",hora:"06:00",emoji:"🌅",titulo:"Abrir o pombal",desc:"Iniciar a rotina e avaliar as condições climáticas."},
@@ -53,6 +54,50 @@ function horaStr(d:Date){return[d.getHours(),d.getMinutes(),d.getSeconds()].map(
 function diasValidade(data:string){if(!data)return null;return Math.ceil((new Date(`${data}T12:00:00`).getTime()-new Date().setHours(12,0,0,0))/86400000)}
 function sortRotina(items:RotinaItem[]):RotinaItem[]{return[...items].sort((a,b)=>a.hora.localeCompare(b.hora))}
 
+// 🔊 Sound system using Web Audio API (no external files needed)
+function playAlertSound(type:"tarefa"|"lembrete"|"urgente"){
+  try{
+    const ctx=new (window.AudioContext||(window as any).webkitAudioContext)();
+    const osc=ctx.createOscillator();
+    const gain=ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.type="sine";
+    gain.gain.value=0.3;
+
+    if(type==="tarefa"){
+      // Pleasant chime: two ascending notes
+      osc.frequency.setValueAtTime(880,ctx.currentTime);
+      osc.frequency.setValueAtTime(1100,ctx.currentTime+0.15);
+      gain.gain.setValueAtTime(0.3,ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01,ctx.currentTime+0.4);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime+0.4);
+    }else if(type==="lembrete"){
+      // Gentle double beep
+      osc.frequency.setValueAtTime(660,ctx.currentTime);
+      osc.frequency.setValueAtTime(660,ctx.currentTime+0.2);
+      gain.gain.setValueAtTime(0.25,ctx.currentTime);
+      gain.gain.setValueAtTime(0.25,ctx.currentTime+0.15);
+      gain.gain.exponentialRampToValueAtTime(0.01,ctx.currentTime+0.6);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime+0.6);
+    }else{
+      // Urgent: three rapid beeps
+      osc.frequency.setValueAtTime(1000,ctx.currentTime);
+      gain.gain.setValueAtTime(0.4,ctx.currentTime);
+      gain.gain.setValueAtTime(0.4,ctx.currentTime+0.1);
+      gain.gain.setValueAtTime(0.01,ctx.currentTime+0.15);
+      gain.gain.setValueAtTime(0.4,ctx.currentTime+0.2);
+      gain.gain.setValueAtTime(0.01,ctx.currentTime+0.35);
+      gain.gain.setValueAtTime(0.4,ctx.currentTime+0.4);
+      gain.gain.exponentialRampToValueAtTime(0.01,ctx.currentTime+0.55);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime+0.55);
+    }
+  }catch{}
+}
+
 export default function Alertas(){
   const[tab,setTab]=useState<Tab>("hoje");
   const[feitos,setFeitos]=useState<string[]>([]);
@@ -64,10 +109,14 @@ export default function Alertas(){
   const[ready,setReady]=useState(false);
   const[rotina,setRotina]=useState<RotinaItem[]>(ROTINA_PADRAO);
   const[editHora,setEditHora]=useState<string|null>(null);
+  const[somAtivo,setSomAtivo]=useState(true);
+  const[lastAlertedMinute,setLastAlertedMinute]=useState<string>("");
+  const lastNotifiedRef=useRef<string>("");
 
   useEffect(()=>{
     setFeitos(readLS(KEY_FEITOS,[]));
     setRotina(readLS(KEY_ROTINA,ROTINA_PADRAO));
+    setSomAtivo(readLS(KEY_SOM,true));
     setProvas(loadCalendario());
     setEstoque(readLS("nutripombos-estoque-v1",[]));
     setFarmacia(readLS("nutripombos-farmacia-v1",[]));
@@ -79,6 +128,34 @@ export default function Alertas(){
 
   useEffect(()=>{if(ready)localStorage.setItem(KEY_FEITOS,JSON.stringify(feitos))},[feitos,ready]);
   useEffect(()=>{if(ready)localStorage.setItem(KEY_ROTINA,JSON.stringify(rotina))},[rotina,ready]);
+  useEffect(()=>{if(ready)localStorage.setItem(KEY_SOM,JSON.stringify(somAtivo))},[somAtivo,ready]);
+
+  // 🔊 Sound alert when a task time arrives
+  useEffect(()=>{
+    if(!ready||!somAtivo)return;
+    const hhmm=horaStr(agora).slice(0,5);
+    const segundos=agora.getSeconds();
+    // Only check at the start of each minute (seconds 0-2)
+    if(segundos>2)return;
+    const rotinaSorted2=sortRotina(rotina);
+    const taskNow=rotinaSorted2.find(t=>t.hora===hhmm);
+    if(taskNow&&!feitos.includes(taskNow.id)&&lastNotifiedRef.current!==hhmm){
+      lastNotifiedRef.current=hhmm;
+      playAlertSound("tarefa");
+    }
+  },[agora,ready,rotina,feitos,somAtivo]);
+
+  // 🔊 Sound alert for urgent warnings
+  useEffect(()=>{
+    if(!ready||!somAtivo)return;
+    const hhmm=horaStr(agora).slice(0,5);
+    const segundos=agora.getSeconds();
+    if(segundos>2)return;
+    if(tratamento>0&&lastAlertedMinute!==hhmm+"-urg"){
+      setLastAlertedMinute(hhmm+"-urg");
+      playAlertSound("urgente");
+    }
+  },[agora,ready,somAtivo]);
 
   const salvarHora=useCallback((id:string,novaHora:string)=>{
     if(!/^\d{2}:\d{2}$/.test(novaHora))return;
@@ -97,25 +174,58 @@ export default function Alertas(){
   const tratamento=pombos.filter(p=>p.status?.toLowerCase().includes("tratamento")).length;
   const baixo=estoque.filter(e=>Number(e.kg||0)<15).length;
   const vencendo=farmacia.filter(f=>{const d=diasValidade(f.validade);return d!==null&&d<30}).length;
-  const avisos:{cor:string;texto:string}[]=[];
-  if(tratamento)avisos.push({cor:T.orange,texto:`⚠️ ${tratamento} pombo(s) em tratamento ou acompanhamento`});
-  if(baixo)avisos.push({cor:T.red,texto:`🔴 ${baixo} item(ns) de estoque abaixo de 15kg`});
-  if(vencendo)avisos.push({cor:T.red,texto:`💊 ${vencendo} produto(s) vencido(s) ou perto do vencimento`});
-  if(dias!==null&&dias>=0&&dias<=3)avisos.push({cor:T.gold,texto:`🏁 Prova em ${dias} dia(s): ${prova?.cidade}`});
-  if(agora.getDay()===4)avisos.push({cor:T.gold,texto:"📋 Quinta-feira: revise carga, clima e condição corporal"});
+  const avisos:{cor:string;texto:string;tipo:"tarefa"|"lembrete"|"urgente"}[]=[];
+  if(tratamento)avisos.push({cor:T.orange,texto:`⚠️ ${tratamento} pombo(s) em tratamento ou acompanhamento`,tipo:"urgente"});
+  if(baixo)avisos.push({cor:T.red,texto:`🔴 ${baixo} item(ns) de estoque abaixo de 15kg`,tipo:"urgente"});
+  if(vencendo)avisos.push({cor:T.red,texto:`💊 ${vencendo} produto(s) vencido(s) ou perto do vencimento`,tipo:"urgente"});
+  if(dias!==null&&dias>=0&&dias<=3)avisos.push({cor:T.gold,texto:`🏁 Prova em ${dias} dia(s): ${prova?.cidade}`,tipo:"lembrete"});
+  if(agora.getDay()===4)avisos.push({cor:T.gold,texto:"📋 Quinta-feira: revise carga, clima e condição corporal",tipo:"lembrete"});
 
-  const toggle=(id:string)=>setFeitos(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]);
+  const toggle=(id:string)=>{
+    setFeitos(v=>v.includes(id)?v.filter(x=>x!==id):[...v,id]);
+    // Play confirm sound when marking done
+    if(somAtivo&&!feitos.includes(id))playAlertSound("tarefa");
+  };
 
   const resetarRotina=()=>{setRotina(ROTINA_PADRAO);localStorage.setItem(KEY_ROTINA,JSON.stringify(ROTINA_PADRAO))};
 
+  const testarSom=()=>{
+    playAlertSound("tarefa");
+    setTimeout(()=>playAlertSound("lembrete"),600);
+    setTimeout(()=>playAlertSound("urgente"),1200);
+  };
+
   return <main style={{minHeight:"100vh",background:T.bg,color:T.white,padding:"18px 12px 50px"}}><div style={{maxWidth:760,margin:"0 auto"}}>
-    <div style={{display:"flex",justifyContent:"space-between",alignItems:"start",marginBottom:14}}><h1 style={T.h1}>🔔 Central de Alertas</h1><Link href="/centro-provas" style={{...T.btnGhost,textDecoration:"none"}}>← Centro</Link></div>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"start",marginBottom:14}}>
+      <h1 style={T.h1}>🔔 Central de Alertas</h1>
+      <Link href="/centro-provas" style={{...T.btnGhost,textDecoration:"none"}}>← Centro</Link>
+    </div>
+
+    {/* 🔊 Sound control */}
+    <section style={{...T.card,display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}>
+      <div style={{display:"flex",alignItems:"center",gap:10}}>
+        <span style={{fontSize:20}}>{somAtivo?"🔊":"🔇"}</span>
+        <div>
+          <b style={{fontSize:13}}>Alertas sonoros</b>
+          <div style={{...T.small,color:somAtivo?T.green:T.dim}}>{somAtivo?"Ativados — toca quando chegar a hora da tarefa":"Desativados"}</div>
+        </div>
+      </div>
+      <div style={{display:"flex",gap:6}}>
+        <button onClick={()=>setSomAtivo(v=>!v)} style={{padding:"6px 12px",borderRadius:8,fontWeight:800,fontSize:11,color:somAtivo?T.bg:T.dim,background:somAtivo?T.gold:T.bgInput,border:`1px solid ${somAtivo?T.gold:T.border}`,cursor:"pointer"}}>
+          {somAtivo?"🔊 ON":"🔇 OFF"}
+        </button>
+        {somAtivo&&<button onClick={testarSom} style={{padding:"6px 12px",borderRadius:8,fontWeight:800,fontSize:11,color:T.blue,background:`${T.blue}12`,border:`1px solid ${T.blue}44`,cursor:"pointer"}}>
+          🎵 Testar
+        </button>}
+      </div>
+    </section>
+
     <section style={{...T.card,display:"flex",justifyContent:"space-between",alignItems:"center",borderColor:`${T.gold}55`,background:`${T.gold}0d`}}><div><div style={{fontSize:40,lineHeight:1,fontWeight:900,color:T.gold,fontVariantNumeric:"tabular-nums"}}>{horaStr(agora)}</div><div style={{...T.small,marginTop:5}}>{agora.toLocaleDateString("pt-BR",{weekday:"long",day:"numeric",month:"long"})}</div></div>{avisos.length>0&&<b style={{padding:"4px 10px",borderRadius:20,background:T.red}}>{avisos.length} alertas</b>}</section>
     <section style={{...T.card,border:`2px solid ${atual?T.gold:T.blue}`,background:atual?`${T.gold}12`:`${T.blue}0d`}}><small style={{color:atual?T.gold:T.blue,fontWeight:800}}>{atual?"🔴 TAREFA DE REFERÊNCIA AGORA":"🔵 PRÓXIMA TAREFA"}</small><h3 style={{margin:"5px 0"}}>{(atual||proxima).emoji} {(atual||proxima).titulo}</h3><div style={T.small}>{(atual||proxima).desc}</div><div style={{color:T.gold,fontSize:11,marginTop:5}}>⏰ {(atual||proxima).hora}</div></section>
     {avisos.length>0&&<section style={T.card}><Title color={T.red}>⚠️ Alertas Ativos</Title>{avisos.map(a=><div key={a.texto} style={{padding:"6px 0",borderBottom:`1px solid ${T.border}`,color:a.cor,fontSize:12}}>{a.texto}</div>)}</section>}
     <nav style={{display:"flex",gap:6,marginBottom:12}}>{([['hoje','⏰ Hoje'],['semana','📆 Semana'],['preventivo','🗓️ Preventivo']] as const).map(([k,l])=><button key={k} onClick={()=>setTab(k)} style={{flex:1,padding:9,borderRadius:9,fontWeight:800,color:tab===k?T.bg:T.dim,background:tab===k?T.gold:T.bgCard,border:`1px solid ${tab===k?T.gold:T.border}`}}>{l}</button>)}</nav>
 
-    {tab==="hoje"&&<><div style={{padding:8,marginBottom:10,borderRadius:9,color:T.blue,background:`${T.blue}12`,border:`1px solid ${T.blue}44`,fontSize:11,lineHeight:1.5}}>💡 <b>Clique no horário</b> para editar. Os horários ficam salvos no seu navegador. A ordem é automática por hora.</div>
+    {tab==="hoje"&&<><div style={{padding:8,marginBottom:10,borderRadius:9,color:T.blue,background:`${T.blue}12`,border:`1px solid ${T.blue}44`,fontSize:11,lineHeight:1.5}}>💡 <b>Clique no horário</b> para editar. Os horários ficam salvos no seu navegador. A ordem é automática por hora. {somAtivo&&<span>🔊 <b>Som automático</b> quando chegar a hora da tarefa.</span>}</div>
       {rotinaSorted.map(t=>{
         const id=t.id,feito=feitos.includes(id),isAtual=atual?.id===t.id,passou=t.hora<hhmm;
         const editing=editHora===id;

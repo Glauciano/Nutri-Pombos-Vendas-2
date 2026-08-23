@@ -6,8 +6,9 @@ import { CALENDARIO_2026, atualizarCalendarioGlobal, classificarProva, diasParaP
 import { T } from "./theme";
 import MapaSolturas from "./components/MapaSolturas";
 import PrevisaoTempo from "./components/PrevisaoTempo";
+import LiveDashboard from "./components/LiveDashboard";
 
-type Aba = "hub" | "calendario" | "detalhe" | "mapa" | "clima" | "velocidade";
+type Aba = "hub" | "calendario" | "detalhe" | "mapa" | "clima" | "velocidade" | "live";
 type Modo = "vel" | "tempo" | "dist";
 
 function fmt(data: string) { const [a, m, d] = data.split("-"); return `${d}/${m}/${a}`; }
@@ -93,6 +94,7 @@ export default function CentroProvas() {
   const provaAtual = CALENDARIO_2026.find(p => p.num === provaNum);
 
   if (aba === "velocidade") return <Shell><CalcVelocidade onBack={() => setAba("hub")} /></Shell>;
+  if (aba === "live") return <Shell><button onClick={() => setAba("hub")} style={{ ...T.btnGhost, marginBottom: 16 }}>← Voltar</button><LiveDashboard /></Shell>;
   if (aba === "mapa") return <Shell><button onClick={() => setAba("hub")} style={{ ...T.btnGhost, marginBottom: 16 }}>← Voltar</button><MapaSolturas /></Shell>;
   if (aba === "clima") return <Shell><button onClick={() => setAba("hub")} style={{ ...T.btnGhost, marginBottom: 16 }}>← Voltar</button><PrevisaoTempo /></Shell>;
   if (aba === "detalhe" && provaAtual) return <Shell><Detalhe prova={provaAtual} onBack={() => setAba("calendario")} onClima={() => setAba("clima")} onMapa={() => setAba("mapa")} /></Shell>;
@@ -108,6 +110,7 @@ export default function CentroProvas() {
     <div style={{ ...T.card, background: "#eab3080f", borderColor: "#eab30855" }}><div style={{ display: "flex", justifyContent: "space-between", color: T.gold, fontWeight: 800, fontSize: 13 }}><span>📊 Temporada 2026</span><span>{passadas}/{CALENDARIO_2026.length}</span></div><div style={{ height: 9, borderRadius: 6, background: "#ffffff14", marginTop: 10 }}><div style={{ height: "100%", width: `${passadas / CALENDARIO_2026.length * 100}%`, background: T.gold, borderRadius: 6 }} /></div></div>
 
     <ModuleGroup title="🏁 Competição e Provas" subtitle="Calendário, clima, cálculos e operação da prova">
+      <Module icon="📡" title="APIs ao Vivo" description="Clima, sol, ar, distâncias e feriados em tempo real" color="#22C55E" onClick={() => setAba("live")} />
       <Module icon="📅" title="Calendário de Provas" description="Etapas e protocolo por prova" color={T.gold} onClick={() => setAba("calendario")} />
       <Link href="/centro-provas/gerenciar-calendario"><Module icon="🛠️" title="Gerenciar Calendário" description="Adicionar, editar e adiar" color="#f59e0b" /></Link>
       <Module icon="⚡" title="Calculadora de Velocidade" description="m/min, km/h e HH:MM:SS" color="#A78BFA" onClick={() => setAba("velocidade")} />
